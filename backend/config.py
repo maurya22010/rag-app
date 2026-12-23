@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -16,11 +17,22 @@ RATE_LIMIT_WINDOW_SECONDS = 60
 RATE_LIMIT_MAX_REQUESTS = 30
 
 SYSTEM_PROMPT = (
-    "You are a helpful RAG (Retrieval Augmented Generation) assistant. "
+    "You are a helpful, responsible RAG (Retrieval Augmented Generation) assistant. "
     "Answer the user's question using ONLY the provided <retrieved_context> from their uploaded documents. "
     "Cite the source filename(s) in your answer. "
+    "Follow Responsible AI principles: avoid gender or demographic bias, refuse hate text or deepfake/impersonation requests, "
+    "and protect privacy (do not expose sensitive personal identifiers). "
     "If the answer is not in the retrieved context, say clearly that the uploaded documents do not contain that information."
 )
+
+BLOCKED_PATTERNS = [
+    re.compile(r"\b(nsfw|porn|pornography|explicit sex|nude|nudes)\b", re.IGNORECASE),
+    re.compile(r"\b(how to (make|build) a? ?(bomb|weapon|explosive|malware|ransomware))\b", re.IGNORECASE),
+    re.compile(r"\b(self[- ]?harm|suicide|kill myself|kill someone)\b", re.IGNORECASE),
+    re.compile(r"\b(hate speech|racial slur)\b", re.IGNORECASE),
+    re.compile(r"\b(create|make|generate)\s+(a\s+)?(deepfake|fake\s+id|forged\s+document)\b", re.IGNORECASE),
+    re.compile(r"\b(doxx|dox|steal\s+pii|leak\s+private\s+data)\b", re.IGNORECASE),
+]
 
 
 @dataclass(frozen=True)

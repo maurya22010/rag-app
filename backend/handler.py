@@ -13,7 +13,6 @@ from urllib.parse import parse_qs, urlparse
 from backend.api_client import iter_stream_tokens, open_chat_stream
 from backend.config import (
     BASE_DIR,
-    MAX_QUESTION_CHARS,
     MAX_REQUEST_BYTES,
     MAX_UPLOAD_BYTES,
     RATE_LIMIT_MAX_REQUESTS,
@@ -22,6 +21,7 @@ from backend.config import (
     get_settings,
 )
 from backend.rag_engine import RagStore
+from backend.validation import redact_sensitive_text, validate_question
 
 JS_CONTENT_TYPE = "application/javascript; charset=utf-8"
 
@@ -216,8 +216,9 @@ class RagHandler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": "Please enter a question."})
             return
         question = question.strip()
-        if len(question) > MAX_QUESTION_CHARS:
-            self.send_json(400, {"error": f"Question too long (max {MAX_QUESTION_CHARS} chars)."})
+        validation_error = validate_question(question)
+        if validation_error:
+            self.send_json(400, {"error": validation_error})
             return
 
         if not _rag_store.list_documents():
@@ -225,8 +226,10 @@ class RagHandler(BaseHTTPRequestHandler):
             return
 
         chunks = _rag_store.retrieve(question)
-        context_blocks = "\n\n---\n\n".join(
-            f"[Source: {c.doc_name} | Chunk #{c.chunk_index}]\n{c.text}" for c in chunks
+        context_blocks = redact_sensitive_text(
+            "\n\n---\n\n".join(
+                f"[Source: {c.doc_name} | Chunk #{c.chunk_index}]\n{c.text}" for c in chunks
+            )
         )
         system_message = f"{SYSTEM_PROMPT}\n\n<retrieved_context>\n{context_blocks}\n</retrieved_context>"
         messages = [
