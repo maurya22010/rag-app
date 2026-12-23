@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DocRAG — AI Document Q&amp;A Assistant</title>
+    <meta
+      name="description"
+      content="DocRAG is a fast, private Retrieval Augmented Generation (RAG) web app built with Python and Groq. Upload PDF, DOCX, TXT, Markdown, CSV, JSON, or HTML files and get grounded answers with source citations."
+    />
+    <meta
+      name="keywords"
+      content="DocRAG, RAG application, Retrieval Augmented Generation, Python RAG, Groq AI, document Q&A, PDF chat, DOCX chat"
+    />
+    <meta name="author" content="Maurya Soni" />
+    <meta name="robots" content="index, follow" />
+    <meta name="theme-color" content="#0f172a" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="DocRAG" />
+    <meta property="og:title" content="DocRAG — AI Document Q&amp;A Assistant" />
+    <meta
+      property="og:description"
+      content="Upload PDF, DOCX, TXT, Markdown, CSV, or code files and ask grounded questions with real-time Groq streaming and source citations."
+    />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="DocRAG — AI Document Q&amp;A Assistant" />
+    <meta
+      name="twitter:description"
+      content="Fast Python + Groq RAG assistant for querying uploaded documents with source chunk citations."
+    />
+    <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="layout">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-badge" aria-hidden="true">RAG</div>
+          <div>
+            <h1>DocRAG</h1>
+            <p class="subtitle">Python + Groq Document QA</p>
+          </div>
+        </div>
+
+        <label id="drop-zone" class="drop-zone" for="file-input">
+          <input id="file-input" type="file" multiple hidden />
+          <span class="drop-title">Upload Documents</span>
+          <span class="drop-hint">PDF, DOCX, TXT, MD, CSV, JSON, HTML, Code (max 5 MB)</span>
+        </label>
+
+        <div id="upload-status" class="upload-status" hidden></div>
+
+        <div class="docs-header">
+          <span>Knowledge Base (<span id="doc-count">0</span>)</span>
+          <button type="button" id="clear-docs-btn" class="text-btn">Clear all</button>
+        </div>
+        <ul id="doc-list" class="doc-list">
+          <li class="doc-empty">No documents uploaded yet.</li>
+        </ul>
+      </aside>
+
+      <section class="chat-pane">
+        <header class="chat-header">
+          <span id="status-pill" class="status-pill">Ready</span>
+          <button type="button" id="clear-chat-btn" class="secondary-btn">Clear Chat</button>
+        </header>
+
+        <main id="messages" class="messages" aria-live="polite">
+          <div class="message assistant">
+            <div class="bubble">Upload any document on the left, then ask questions about it. I will retrieve the most relevant chunks and answer using Groq.</div>
+          </div>
+        </main>
+
+        <div id="error-banner" class="error-banner" role="alert" hidden></div>
+
+        <form id="chat-form" class="composer" novalidate>
+          <textarea
+            id="question-input"
+            rows="1"
+            placeholder="Ask a question about your uploaded documents..."
+            aria-label="Ask a question"
+          ></textarea>
+          <button type="submit" id="send-btn" class="send-btn">Ask</button>
+        </form>
+      </section>
+    </div>
+
+    <script type="module" src="js/main.js"></script>
+  </body>
+</html>
