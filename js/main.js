@@ -136,6 +136,63 @@ async function uploadFiles(files) {
   fileInput.value = "";
 }
 
+function formatPlainTextForCopy(rawText) {
+  return rawText
+    .replaceAll("&nbsp;", " ")
+    .split("\n")
+    .map((line) => {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
+        return line.replace(/<br\s*\/?>/gi, "; ");
+      }
+      return line.replace(/<br\s*\/?>/gi, "\n");
+    })
+    .join("\n");
+}
+
+async function copyMessageContent(rawText, bubble) {
+  const plainText = formatPlainTextForCopy(rawText);
+  if (bubble && typeof ClipboardItem !== "undefined" && navigator.clipboard.write) {
+    const clone = bubble.cloneNode(true);
+    clone.querySelectorAll(".code-copy-btn").forEach((btn) => btn.remove());
+    const htmlBlob = new Blob([clone.innerHTML], { type: "text/html" });
+    const textBlob = new Blob([plainText], { type: "text/plain" });
+    try {
+      await navigator.clipboard.write([
+        new ClipboardItem({ "text/html": htmlBlob, "text/plain": textBlob }),
+      ]);
+      return;
+    } catch {
+      // Fall back to plain text clipboard write
+    }
+  }
+  await navigator.clipboard.writeText(plainText);
+}
+
+function attachCopyButton(wrapper, getText, bubble) {
+  const actions = document.createElement("div");
+  actions.className = "msg-actions";
+
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.className = "copy-btn";
+  copyBtn.textContent = "Copy";
+  copyBtn.addEventListener("click", async () => {
+    try {
+      await copyMessageContent(getText(), bubble);
+      copyBtn.textContent = "Copied!";
+      setTimeout(() => {
+        copyBtn.textContent = "Copy";
+      }, 1500);
+    } catch {
+      copyBtn.textContent = "Failed";
+    }
+  });
+
+  actions.appendChild(copyBtn);
+  wrapper.appendChild(actions);
+}
+
 function appendMessage(role, text, isRich = true) {
   const wrapper = document.createElement("div");
   wrapper.className = `message ${role}`;
@@ -236,12 +293,15 @@ async function askQuestion(question) {
     if (!fullReply) {
       bubble.classList.remove("rich-content");
       bubble.textContent = "No response received.";
+    } else {
+      attachCopyButton(wrapper, () => fullReply, bubble);
     }
   } catch (err) {
     if (err.name === "AbortError") {
       if (fullReply) {
         bubble.classList.add("rich-content");
         bubble.innerHTML = renderRichContent(fullReply);
+        attachCopyButton(wrapper, () => fullReply, bubble);
       } else {
         bubble.classList.remove("rich-content");
         bubble.textContent = "Generation stopped.";
