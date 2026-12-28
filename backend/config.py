@@ -72,7 +72,7 @@ def get_settings() -> Settings:
         api_key=os.environ.get("GROQ_API_KEY", "").strip(),
         model=os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b").strip(),
         max_tokens=int(os.environ.get("MAX_TOKENS", "2048")),
-        temperature=float(os.environ.get("TEMPERATURE", "0.1")),
+        temperature=float(os.environ.get("TEMPERATURE", "0.2")),
         host=os.environ.get("HOST", "127.0.0.1").strip(),
         port=int(os.environ.get("PORT", "8000")),
         gemini_api_key=os.environ.get("GEMINI_API_KEY", "").strip(),

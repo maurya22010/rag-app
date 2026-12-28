@@ -65,7 +65,7 @@ A lightweight, zero-dependency Python + Vanilla JS **Retrieval Augmented Generat
    GROQ_API_KEY=your_groq_api_key_here
    GROQ_MODEL=openai/gpt-oss-120b
    MAX_TOKENS=2048
-   TEMPERATURE=0.1
+   TEMPERATURE=0.2
    HOST=127.0.0.1
    PORT=8000
    GEMINI_API_KEY=your_gemini_api_key_here

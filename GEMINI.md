@@ -68,5 +68,5 @@ Workspace skills live in `.agents/skills/`:
   - Keep security headers, origin validation, the 5 MB upload cap, and per-IP rate limiting intact in `backend/handler.py`.
   - Never commit `.env`, API keys, `__pycache__/`, or `data/rag_store.db`.
   - Redact sensitive PII via `backend/validation.py` before sending retrieved context to the model.
-- **Anti-hallucination & grounding**: Preserve source citations (`doc #chunk`), low default temperature (`0.1`), and the prompt rule to clearly state when uploaded documents do not contain an answer.
+- **Anti-hallucination & grounding**: Preserve source citations (`doc #chunk`), low default temperature (`0.2`), and the prompt rule to clearly state when uploaded documents do not contain an answer.
 - **Minimal, focused changes**: Match the existing code style and avoid unrelated refactors.
