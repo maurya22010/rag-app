@@ -1,7 +1,6 @@
 """HTTP & SSE request handler for the Python RAG application."""
 
 import base64
-import binascii
 from collections import defaultdict, deque
 from http.server import BaseHTTPRequestHandler
 import json
@@ -27,6 +26,7 @@ from backend.rag_engine import RagStore
 from backend.validation import redact_sensitive_text, sanitize_filename, validate_question
 
 JS_CONTENT_TYPE = "application/javascript; charset=utf-8"
+NOT_FOUND_ERROR = "Not found"
 
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -123,7 +123,7 @@ class RagHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path not in STATIC_FILES:
-            self.send_json(404, {"error": "Not found"})
+            self.send_json(404, {"error": NOT_FOUND_ERROR})
             return
 
         relative_path, content_type = STATIC_FILES[parsed.path]
@@ -146,7 +146,7 @@ class RagHandler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         if parsed.path != "/api/docs":
-            self.send_json(404, {"error": "Not found"})
+            self.send_json(404, {"error": NOT_FOUND_ERROR})
             return
         params = parse_qs(parsed.query)
         name = params.get("name", [None])[0]
@@ -173,7 +173,7 @@ class RagHandler(BaseHTTPRequestHandler):
         elif route == "/api/chat":
             self._handle_chat()
         else:
-            self.send_json(404, {"error": "Not found"})
+            self.send_json(404, {"error": NOT_FOUND_ERROR})
 
     def _handle_upload(self) -> None:
         max_b64_request = int(MAX_UPLOAD_BYTES * 1.4) + 4096
@@ -191,7 +191,7 @@ class RagHandler(BaseHTTPRequestHandler):
 
         try:
             raw_bytes = base64.b64decode(content_b64, validate=True)
-        except (binascii.Error, ValueError):
+        except ValueError:
             self.send_json(400, {"error": "Invalid base64 file data."})
             return
 
@@ -208,69 +208,64 @@ class RagHandler(BaseHTTPRequestHandler):
         _prompt_cache.clear()
         self.send_json(200, {"uploaded": doc_info, "documents": _rag_store.list_documents()})
 
-    def _handle_chat(self) -> None:
-        settings = get_settings()
-        if not settings.api_key:
-            self.send_json(500, {"error": "The AI service is not configured. Please check the server settings."})
-            return
+    def _send_sse_headers(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.send_security_headers()
+        self.end_headers()
 
+    def _send_sse_event(self, payload: dict) -> None:
+        self.wfile.write(f"data: {json.dumps(payload)}\n\n".encode("utf-8"))
+        self.wfile.flush()
+
+    def _send_chat_error(self, stream_started: bool, status_code: int, message: str) -> None:
+        if stream_started:
+            self._send_sse_event({"error": message})
+        else:
+            self.send_json(status_code, {"error": message})
+
+    def _send_cached_chat(self, cached_text: str, cached_sources: list[dict[str, object]]) -> None:
+        try:
+            self._send_sse_headers()
+            self._send_sse_event({"sources": cached_sources})
+            self._send_sse_event({"cache_hit": True})
+            self._send_sse_event({"token": cached_text})
+            self._send_sse_event({"done": True})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _parse_chat_request(self) -> tuple[str, bool, list[dict]] | None:
         body, err = self._read_json_body(MAX_REQUEST_BYTES)
         if err or body is None:
             status, msg = err or (400, "Invalid request")
             self.send_json(status, {"error": msg})
-            return
+            return None
 
         question = body.get("question")
         if not isinstance(question, str) or not question.strip():
             self.send_json(400, {"error": "Please enter a question."})
-            return
+            return None
         question = question.strip()
         validation_error = validate_question(question)
         if validation_error:
             self.send_json(400, {"error": validation_error})
-            return
+            return None
 
         docs = _rag_store.list_documents()
         if not docs:
             self.send_json(400, {"error": "Please upload at least one document first."})
-            return
+            return None
+        return question, bool(body.get("thinking", False)), docs
 
-        thinking_enabled = bool(body.get("thinking", False))
-        docs_signature = sorted((d["name"], d["chunks"]) for d in docs)
-        cache_key = _prompt_cache.build_key(
-            model=settings.model,
-            temperature=settings.temperature,
-            max_tokens=settings.max_tokens,
-            thinking_enabled=thinking_enabled,
-            docs_signature=docs_signature,
-            question=question,
-        )
-        cached = _prompt_cache.get(cache_key)
-        if cached is not None:
-            cached_text, cached_sources = cached
-            try:
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                self.send_header("Cache-Control", "no-cache")
-                self.send_header("Connection", "close")
-                self.send_security_headers()
-                self.end_headers()
-                self.wfile.write(f"data: {json.dumps({'sources': cached_sources})}\n\n".encode("utf-8"))
-                self.wfile.write(b'data: {"cache_hit": true}\n\n')
-                self.wfile.write(f"data: {json.dumps({'token': cached_text})}\n\n".encode("utf-8"))
-                self.wfile.write(b'data: {"done": true}\n\n')
-                self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError):
-                pass
-            return
-
+    def _build_chat_messages(self, question: str, thinking_enabled: bool) -> tuple[list[dict], list[dict[str, object]]]:
         thinking_instruction = (
             "\n\nExternal Thinking Mode: First, reason step-by-step inside <thinking>...</thinking> tags "
             "by checking the retrieved chunks carefully. Then provide your clear, grounded final answer outside the tags."
             if thinking_enabled
             else ""
         )
-
         chunks = _rag_store.retrieve(question)
         context_blocks = redact_sensitive_text(
             "\n\n---\n\n".join(
@@ -285,8 +280,16 @@ class RagHandler(BaseHTTPRequestHandler):
             {"role": "system", "content": system_message},
             {"role": "user", "content": question},
         ]
-        sources = [{"doc": c.doc_name, "chunk": c.chunk_index} for c in chunks]
+        sources: list[dict[str, object]] = [{"doc": c.doc_name, "chunk": c.chunk_index} for c in chunks]
+        return messages, sources
 
+    def _stream_chat_response(
+        self,
+        messages: list[dict],
+        sources: list[dict[str, object]],
+        cache_key: str,
+        settings,
+    ) -> None:
         stream_started = False
         collected_tokens: list[str] = []
         try:
@@ -297,40 +300,57 @@ class RagHandler(BaseHTTPRequestHandler):
                 max_tokens=settings.max_tokens,
                 temperature=settings.temperature,
             ) as upstream:
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                self.send_header("Cache-Control", "no-cache")
-                self.send_header("Connection", "close")
-                self.send_security_headers()
-                self.end_headers()
+                self._send_sse_headers()
                 stream_started = True
-
-                self.wfile.write(f"data: {json.dumps({'sources': sources})}\n\n".encode("utf-8"))
-                self.wfile.flush()
+                self._send_sse_event({"sources": sources})
 
                 for token in iter_stream_tokens(upstream):
                     collected_tokens.append(token)
-                    self.wfile.write(f"data: {json.dumps({'token': token})}\n\n".encode("utf-8"))
-                    self.wfile.flush()
+                    self._send_sse_event({"token": token})
 
                 if collected_tokens:
                     _prompt_cache.set(cache_key, "".join(collected_tokens), sources)
-
-                self.wfile.write(b'data: {"done": true}\n\n')
-                self.wfile.flush()
+                self._send_sse_event({"done": True})
         except urllib.error.HTTPError as exc:
-            msg = "Authentication failed. Please check the server configuration." if exc.code == 401 else "Unable to generate a response right now. Please try again."
-            if stream_started:
-                self.wfile.write(f"data: {json.dumps({'error': msg})}\n\n".encode("utf-8"))
-                self.wfile.flush()
-            else:
-                self.send_json(exc.code, {"error": msg})
+            msg = (
+                "Authentication failed. Please check the server configuration."
+                if exc.code == 401
+                else "Unable to generate a response right now. Please try again."
+            )
+            self._send_chat_error(stream_started, exc.code, msg)
         except urllib.error.URLError:
-            msg = "Could not reach the AI service. Please check your internet connection and try again."
-            if stream_started:
-                self.wfile.write(f"data: {json.dumps({'error': msg})}\n\n".encode("utf-8"))
-                self.wfile.flush()
-            else:
-                self.send_json(502, {"error": msg})
+            self._send_chat_error(
+                stream_started,
+                502,
+                "Could not reach the AI service. Please check your internet connection and try again.",
+            )
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def _handle_chat(self) -> None:
+        settings = get_settings()
+        if not settings.api_key:
+            self.send_json(500, {"error": "The AI service is not configured. Please check the server settings."})
+            return
+
+        parsed = self._parse_chat_request()
+        if parsed is None:
+            return
+        question, thinking_enabled, docs = parsed
+
+        docs_signature = sorted((d["name"], d["chunks"]) for d in docs)
+        cache_key = _prompt_cache.build_key(
+            model=settings.model,
+            temperature=settings.temperature,
+            max_tokens=settings.max_tokens,
+            thinking_enabled=thinking_enabled,
+            docs_signature=docs_signature,
+            question=question,
+        )
+        cached = _prompt_cache.get(cache_key)
+        if cached is not None:
+            self._send_cached_chat(*cached)
+            return
+
+        messages, sources = self._build_chat_messages(question, thinking_enabled)
+        self._stream_chat_response(messages, sources, cache_key, settings)
