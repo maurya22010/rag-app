@@ -7,6 +7,7 @@ const docCount = document.getElementById("doc-count");
 const docList = document.getElementById("doc-list");
 const clearDocsBtn = document.getElementById("clear-docs-btn");
 const clearChatBtn = document.getElementById("clear-chat-btn");
+const thinkingToggle = document.getElementById("thinking-toggle");
 const statusPill = document.getElementById("status-pill");
 const messagesEl = document.getElementById("messages");
 const errorBanner = document.getElementById("error-banner");
@@ -15,6 +16,8 @@ const questionInput = document.getElementById("question-input");
 const sendBtn = document.getElementById("send-btn");
 
 let activeController = null;
+let isUploading = false;
+let currentDocCount = 0;
 
 function setUploadStatus(msg, isError = false) {
   if (!msg) {
@@ -33,15 +36,24 @@ function showError(msg) {
 }
 
 function setBusy(busy) {
-  questionInput.disabled = busy;
+  questionInput.disabled = busy || isUploading;
+  sendBtn.disabled = isUploading && !busy;
+  if (thinkingToggle) {
+    thinkingToggle.disabled = busy;
+  }
   sendBtn.classList.toggle("stop-mode", busy);
   sendBtn.textContent = busy ? "Stop" : "Ask";
-  statusPill.classList.toggle("is-busy", busy);
-  statusPill.textContent = busy ? "Retrieving & Answering..." : "Ready";
+  statusPill.classList.toggle("is-busy", busy || isUploading);
+  if (isUploading) {
+    statusPill.textContent = "Indexing Document...";
+  } else {
+    statusPill.textContent = busy ? "Retrieving & Answering..." : "Ready";
+  }
 }
 
 function renderDocuments(documents) {
-  docCount.textContent = String(documents.length);
+  currentDocCount = documents.length;
+  docCount.textContent = String(currentDocCount);
   docList.innerHTML = "";
   if (!documents.length) {
     const empty = document.createElement("li");
@@ -112,28 +124,35 @@ async function uploadFiles(files) {
     return;
   }
   showError("");
-  for (const file of files) {
-    setUploadStatus(`Indexing ${file.name}...`);
-    try {
-      const buffer = await file.arrayBuffer();
-      const contentBase64 = arrayBufferToBase64(buffer);
-      const res = await fetch("/api/upload", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filename: file.name, contentBase64 }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setUploadStatus(data.error || `Failed to upload ${file.name}`, true);
-        continue;
+  isUploading = true;
+  setBusy(Boolean(activeController));
+  try {
+    for (const file of files) {
+      setUploadStatus(`Indexing ${file.name}...`);
+      try {
+        const buffer = await file.arrayBuffer();
+        const contentBase64 = arrayBufferToBase64(buffer);
+        const res = await fetch("/api/upload", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ filename: file.name, contentBase64 }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setUploadStatus(data.error || `Failed to upload ${file.name}`, true);
+          continue;
+        }
+        renderDocuments(data.documents || []);
+        setUploadStatus(`Indexed ${data.uploaded.name} (${data.uploaded.chunks} chunks)`);
+      } catch {
+        setUploadStatus(`Error uploading ${file.name}`, true);
       }
-      renderDocuments(data.documents || []);
-      setUploadStatus(`Indexed ${data.uploaded.name} (${data.uploaded.chunks} chunks)`);
-    } catch {
-      setUploadStatus(`Error uploading ${file.name}`, true);
     }
+  } finally {
+    isUploading = false;
+    setBusy(Boolean(activeController));
+    fileInput.value = "";
   }
-  fileInput.value = "";
 }
 
 function formatPlainTextForCopy(rawText) {
@@ -169,9 +188,38 @@ async function copyMessageContent(rawText, bubble) {
   await navigator.clipboard.writeText(plainText);
 }
 
-function attachCopyButton(wrapper, getText, bubble) {
+function verifyGroundedResponse(answerText, sources) {
+  const text = (answerText || "").trim();
+  if (!text) {
+    return null;
+  }
+  const lower = text.toLowerCase();
+  const admittedMissing =
+    lower.includes("do not contain") ||
+    lower.includes("does not contain") ||
+    lower.includes("not mentioned") ||
+    lower.includes("not present in") ||
+    lower.includes("don't have");
+  if (admittedMissing) {
+    return { ok: true, label: "Grounded (Honest gap)" };
+  }
+  const citedSource = (sources || []).some((src) => lower.includes((src.doc || "").toLowerCase()));
+  if (citedSource || /chunk\s*#?\d+/i.test(text)) {
+    return { ok: true, label: "Grounded (Cited)" };
+  }
+  return { ok: false, label: "Uncited — verify sources" };
+}
+
+function attachCopyButton(wrapper, getText, bubble, grade = null) {
   const actions = document.createElement("div");
   actions.className = "msg-actions";
+
+  if (grade) {
+    const badge = document.createElement("span");
+    badge.className = `grade-badge ${grade.ok ? "is-pass" : "is-warn"}`;
+    badge.textContent = `${grade.ok ? "✓" : "⚠"} ${grade.label}`;
+    actions.appendChild(badge);
+  }
 
   const copyBtn = document.createElement("button");
   copyBtn.type = "button";
@@ -191,6 +239,50 @@ function attachCopyButton(wrapper, getText, bubble) {
 
   actions.appendChild(copyBtn);
   wrapper.appendChild(actions);
+}
+
+function splitThinkingAndAnswer(rawText) {
+  const closed = rawText.match(/<thinking>([\s\S]*?)<\/thinking>/i);
+  if (closed) {
+    const thinking = closed[1].trim();
+    const answer = rawText.replace(closed[0], "").trim();
+    return { thinking, answer, isStreamingThinking: false };
+  }
+  const openIdx = rawText.toLowerCase().indexOf("<thinking>");
+  if (openIdx !== -1) {
+    const thinking = rawText.slice(openIdx + 10).trim();
+    const answer = rawText.slice(0, openIdx).trim();
+    return { thinking, answer, isStreamingThinking: true };
+  }
+  return { thinking: "", answer: rawText, isStreamingThinking: false };
+}
+
+function renderAssistantBubble(bubble, rawText) {
+  const { thinking, answer, isStreamingThinking } = splitThinkingAndAnswer(rawText);
+  bubble.innerHTML = "";
+  if (thinking) {
+    const details = document.createElement("details");
+    details.className = "thinking-box";
+    if (isStreamingThinking) {
+      details.open = true;
+    }
+    const summary = document.createElement("summary");
+    summary.textContent = isStreamingThinking ? "Thinking..." : "Thinking Process";
+    const body = document.createElement("div");
+    body.className = "thinking-body";
+    body.textContent = thinking;
+    details.append(summary, body);
+    bubble.appendChild(details);
+  }
+  if (answer) {
+    const answerDiv = document.createElement("div");
+    answerDiv.innerHTML = renderRichContent(answer);
+    bubble.appendChild(answerDiv);
+  } else if (isStreamingThinking) {
+    const hint = document.createElement("div");
+    hint.textContent = "Formulating final answer...";
+    bubble.appendChild(hint);
+  }
 }
 
 function appendMessage(role, text, isRich = true) {
@@ -228,6 +320,14 @@ function attachSources(wrapper, sources) {
 }
 
 async function askQuestion(question) {
+  if (isUploading) {
+    showError("Please wait until document indexing finishes.");
+    return;
+  }
+  if (currentDocCount === 0) {
+    showError("Please upload at least one document first.");
+    return;
+  }
   const trimmed = question.trim();
   if (!trimmed) {
     showError("Please enter a question.");
@@ -242,13 +342,17 @@ async function askQuestion(question) {
   const { wrapper, bubble } = appendMessage("assistant", "Searching documents...", false);
   activeController = new AbortController();
   let fullReply = "";
+  let retrievedSources = [];
 
   try {
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: activeController.signal,
-      body: JSON.stringify({ question: trimmed }),
+      body: JSON.stringify({
+        question: trimmed,
+        thinking: Boolean(thinkingToggle && thinkingToggle.checked),
+      }),
     });
 
     if (!res.ok) {
@@ -279,12 +383,13 @@ async function askQuestion(question) {
           throw new Error(payload.error);
         }
         if (payload.sources) {
+          retrievedSources = payload.sources;
           attachSources(wrapper, payload.sources);
         }
         if (payload.token) {
           fullReply += payload.token;
           bubble.classList.add("rich-content");
-          bubble.innerHTML = renderRichContent(fullReply);
+          renderAssistantBubble(bubble, fullReply);
           messagesEl.scrollTop = messagesEl.scrollHeight;
         }
       }
@@ -294,14 +399,18 @@ async function askQuestion(question) {
       bubble.classList.remove("rich-content");
       bubble.textContent = "No response received.";
     } else {
-      attachCopyButton(wrapper, () => fullReply, bubble);
+      const answerOnly = splitThinkingAndAnswer(fullReply).answer || fullReply;
+      const grade = verifyGroundedResponse(answerOnly, retrievedSources);
+      attachCopyButton(wrapper, () => answerOnly, bubble, grade);
     }
   } catch (err) {
     if (err.name === "AbortError") {
       if (fullReply) {
         bubble.classList.add("rich-content");
-        bubble.innerHTML = renderRichContent(fullReply);
-        attachCopyButton(wrapper, () => fullReply, bubble);
+        renderAssistantBubble(bubble, fullReply);
+        const answerOnly = splitThinkingAndAnswer(fullReply).answer || fullReply;
+        const grade = verifyGroundedResponse(answerOnly, retrievedSources);
+        attachCopyButton(wrapper, () => answerOnly, bubble, grade);
       } else {
         bubble.classList.remove("rich-content");
         bubble.textContent = "Generation stopped.";

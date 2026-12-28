@@ -21,7 +21,7 @@ from backend.config import (
     get_settings,
 )
 from backend.rag_engine import RagStore
-from backend.validation import redact_sensitive_text, validate_question
+from backend.validation import redact_sensitive_text, sanitize_filename, validate_question
 
 JS_CONTENT_TYPE = "application/javascript; charset=utf-8"
 
@@ -192,7 +192,7 @@ class RagHandler(BaseHTTPRequestHandler):
             return
 
         try:
-            doc_info = _rag_store.add_document(filename.strip(), raw_bytes)
+            doc_info = _rag_store.add_document(sanitize_filename(filename), raw_bytes)
         except ValueError as exc:
             self.send_json(400, {"error": str(exc)})
             return
@@ -225,13 +225,24 @@ class RagHandler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": "Please upload at least one document first."})
             return
 
+        thinking_enabled = bool(body.get("thinking", False))
+        thinking_instruction = (
+            "\n\nExternal Thinking Mode: First, reason step-by-step inside <thinking>...</thinking> tags "
+            "by checking the retrieved chunks carefully. Then provide your clear, grounded final answer outside the tags."
+            if thinking_enabled
+            else ""
+        )
+
         chunks = _rag_store.retrieve(question)
         context_blocks = redact_sensitive_text(
             "\n\n---\n\n".join(
                 f"[Source: {c.doc_name} | Chunk #{c.chunk_index}]\n{c.text}" for c in chunks
             )
         )
-        system_message = f"{SYSTEM_PROMPT}\n\n<retrieved_context>\n{context_blocks}\n</retrieved_context>"
+        system_message = (
+            f"{SYSTEM_PROMPT}{thinking_instruction}\n\n"
+            f"<retrieved_context>\n{context_blocks}\n</retrieved_context>"
+        )
         messages = [
             {"role": "system", "content": system_message},
             {"role": "user", "content": question},

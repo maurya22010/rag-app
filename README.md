@@ -1,26 +1,78 @@
 # DocRAG
 
-A lightweight, zero-dependency Python + Vanilla JS **Retrieval Augmented Generation (RAG)** web application powered by the Groq API. Upload any document and ask grounded questions with real-time SSE streaming and source chunk citations.
+A lightweight, zero-dependency Python + Vanilla JS **Retrieval Augmented Generation (RAG)** web application powered by the Groq API and Gemini embeddings. Upload any document and ask grounded questions with real-time SSE streaming, source chunk citations, and persistent hybrid search.
+
+## Features
+
+- **Any-Document Extraction**: Supports `.pdf`, `.docx`, `.txt`, `.md`, `.csv`, `.json`, `.html`, and code files using Python's standard library (plus `pypdf`/`PyPDF2` if installed).
+- **Batch Neural Embeddings + Offline Fallback**: Generates 3072-dim embeddings in batches (up to 100 chunks per call) via Gemini `batchEmbedContents` (`gemini-embedding-001`) when `GEMINI_API_KEY` is set, or falls back to local 256-dim n-gram vectors offline.
+- **Persistent SQLite Storage**: Saves chunks and embedding vectors in `data/rag_store.db` so uploaded documents survive server restarts.
+- **Hybrid Search (BM25 + Semantic)**: Combines Okapi BM25 lexical ranking (`k1=1.5`, `b=0.75`) with Cosine Similarity (`0.5 * normalized_BM25 + 0.5 * cosine_similarity`).
+- **Rich UI & Copy**: Streams answers via SSE with Markdown/table/code rendering, source chunk pills (`doc #chunk`), and a **Copy** button (`text/html` + clean `text/plain`).
+- **Responsible AI & Security Controls**:
+  - Question safety filtering and automatic PII redaction (SSNs, payment card numbers) in `backend/validation.py`
+  - Security headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`)
+  - Origin validation, 5 MB upload cap, and per-IP rate limiting
 
 ## Core RAG Pipeline
 
-1. **Extract**: Extracts readable text from `.pdf`, `.docx`, `.txt`, `.md`, `.csv`, `.json`, `.html`, and code files using Python's standard library (plus `pypdf`/`PyPDF2` if installed).
-2. **Chunk**: Splits extracted text into overlapping chunks (`CHUNK_SIZE=700`, `CHUNK_OVERLAP=120`).
-3. **Retrieve**: Scores chunks against the user's question using TF-IDF (`RagStore.retrieve()`) and selects the top-K relevant chunks.
-4. **Generate**: Injects `<retrieved_context>` into the system prompt and streams the grounded response from Groq (`POST /api/chat`), displaying cited source chunks in the UI.
+1. **Extract**: Pulls readable text from uploaded files.
+2. **Chunk**: Splits text into overlapping chunks (`CHUNK_SIZE=700`, `CHUNK_OVERLAP=120`).
+3. **Embed & Store**: Generates embedding vectors in batches (`_embed_texts()`) and stores chunks + vectors in SQLite (`data/rag_store.db`).
+4. **Hybrid Retrieve**: Ranks chunks with BM25 + Cosine Similarity and selects the top-K (`TOP_K_CHUNKS=4`) chunks.
+5. **Generate**: Redacts sensitive PII, injects `<retrieved_context>`, and streams the grounded answer from Groq (`POST /api/chat`).
+
+## Project Structure
+
+```text
+.
+├── app.py                  # Server entrypoint (ThreadingHTTPServer)
+├── favicon.svg             # DocRAG tab icon
+├── index.html              # DocRAG UI & SEO/OG metadata
+├── style.css               # Dark theme & responsive layout
+├── .env.example            # Environment variable template
+├── backend/
+│   ├── api_client.py       # Groq streaming HTTP client & SSE token parser
+│   ├── config.py           # Settings, limits, DB path, and Responsible AI rules
+│   ├── handler.py          # HTTP/SSE handler, upload/chat routes, security headers
+│   ├── rag_engine.py       # Extraction, chunking, batch embeddings, SQLite + BM25/Hybrid retrieval
+│   └── validation.py       # Question safety checks & PII redaction
+└── js/
+    ├── main.js             # Upload, SSE streaming, source badges, rich Copy
+    └── markdown.js         # HTML-escaped Markdown & table renderer
+```
 
 ## Setup & Running
 
-1. Copy `.env.example` to `.env` and set `GROQ_API_KEY`:
+1. **Configure environment variables**
+
+   Copy `.env.example` to `.env` and add your API keys:
 
    ```powershell
    Copy-Item .env.example .env
    ```
 
-2. Start the server:
+   Edit `.env`:
+
+   ```env
+   GROQ_API_KEY=your_groq_api_key_here
+   GROQ_MODEL=openai/gpt-oss-120b
+   MAX_TOKENS=2048
+   TEMPERATURE=0.2
+   HOST=127.0.0.1
+   PORT=8000
+   GEMINI_API_KEY=your_gemini_api_key_here
+   EMBEDDING_MODEL=gemini-embedding-001
+   ```
+
+   *(Note: `GEMINI_API_KEY` is optional—without it, DocRAG uses local 256-dim n-gram vectors offline.)*
+
+2. **Start the server**
 
    ```powershell
    python app.py
    ```
 
-3. Open `http://127.0.0.1:8000` in your browser.
+3. **Open in browser**
+
+   Visit `http://127.0.0.1:8000`.

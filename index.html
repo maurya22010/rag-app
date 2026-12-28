@@ -62,7 +62,13 @@
       <section class="chat-pane">
         <header class="chat-header">
           <span id="status-pill" class="status-pill">Ready</span>
-          <button type="button" id="clear-chat-btn" class="secondary-btn">Clear Chat</button>
+          <div class="header-controls">
+            <label class="thinking-toggle" title="Ask the model to reason step-by-step inside a collapsible Thinking block">
+              <input type="checkbox" id="thinking-toggle" />
+              <span>Deep Thinking</span>
+            </label>
+            <button type="button" id="clear-chat-btn" class="secondary-btn">Clear Chat</button>
+          </div>
         </header>
 
         <main id="messages" class="messages" aria-live="polite">
