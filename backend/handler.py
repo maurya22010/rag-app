@@ -15,11 +15,14 @@ from backend.config import (
     BASE_DIR,
     MAX_REQUEST_BYTES,
     MAX_UPLOAD_BYTES,
+    PROMPT_CACHE_MAX_ENTRIES,
+    PROMPT_CACHE_TTL_SECONDS,
     RATE_LIMIT_MAX_REQUESTS,
     RATE_LIMIT_WINDOW_SECONDS,
     SYSTEM_PROMPT,
     get_settings,
 )
+from backend.prompt_cache import PromptCache
 from backend.rag_engine import RagStore
 from backend.validation import redact_sensitive_text, sanitize_filename, validate_question
 
@@ -45,6 +48,10 @@ CSP_POLICY = (
 )
 
 _rag_store = RagStore()
+_prompt_cache = PromptCache(
+    ttl_seconds=PROMPT_CACHE_TTL_SECONDS,
+    max_entries=PROMPT_CACHE_MAX_ENTRIES,
+)
 _rate_lock = threading.Lock()
 _request_timestamps: dict[str, deque[float]] = defaultdict(deque)
 
@@ -147,6 +154,7 @@ class RagHandler(BaseHTTPRequestHandler):
             _rag_store.remove_document(name)
         else:
             _rag_store.clear()
+        _prompt_cache.clear()
         self.send_json(200, {"documents": _rag_store.list_documents()})
 
     def do_POST(self) -> None:
@@ -197,12 +205,13 @@ class RagHandler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": str(exc)})
             return
 
+        _prompt_cache.clear()
         self.send_json(200, {"uploaded": doc_info, "documents": _rag_store.list_documents()})
 
     def _handle_chat(self) -> None:
         settings = get_settings()
         if not settings.api_key:
-            self.send_json(500, {"error": "GROQ_API_KEY is not configured in .env."})
+            self.send_json(500, {"error": "The AI service is not configured. Please check the server settings."})
             return
 
         body, err = self._read_json_body(MAX_REQUEST_BYTES)
@@ -221,11 +230,40 @@ class RagHandler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": validation_error})
             return
 
-        if not _rag_store.list_documents():
+        docs = _rag_store.list_documents()
+        if not docs:
             self.send_json(400, {"error": "Please upload at least one document first."})
             return
 
         thinking_enabled = bool(body.get("thinking", False))
+        docs_signature = sorted((d["name"], d["chunks"]) for d in docs)
+        cache_key = _prompt_cache.build_key(
+            model=settings.model,
+            temperature=settings.temperature,
+            max_tokens=settings.max_tokens,
+            thinking_enabled=thinking_enabled,
+            docs_signature=docs_signature,
+            question=question,
+        )
+        cached = _prompt_cache.get(cache_key)
+        if cached is not None:
+            cached_text, cached_sources = cached
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "close")
+                self.send_security_headers()
+                self.end_headers()
+                self.wfile.write(f"data: {json.dumps({'sources': cached_sources})}\n\n".encode("utf-8"))
+                self.wfile.write(b'data: {"cache_hit": true}\n\n')
+                self.wfile.write(f"data: {json.dumps({'token': cached_text})}\n\n".encode("utf-8"))
+                self.wfile.write(b'data: {"done": true}\n\n')
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
+
         thinking_instruction = (
             "\n\nExternal Thinking Mode: First, reason step-by-step inside <thinking>...</thinking> tags "
             "by checking the retrieved chunks carefully. Then provide your clear, grounded final answer outside the tags."
@@ -247,8 +285,10 @@ class RagHandler(BaseHTTPRequestHandler):
             {"role": "system", "content": system_message},
             {"role": "user", "content": question},
         ]
+        sources = [{"doc": c.doc_name, "chunk": c.chunk_index} for c in chunks]
 
         stream_started = False
+        collected_tokens: list[str] = []
         try:
             with open_chat_stream(
                 messages,
@@ -265,25 +305,28 @@ class RagHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 stream_started = True
 
-                sources = [{"doc": c.doc_name, "chunk": c.chunk_index} for c in chunks]
                 self.wfile.write(f"data: {json.dumps({'sources': sources})}\n\n".encode("utf-8"))
                 self.wfile.flush()
 
                 for token in iter_stream_tokens(upstream):
+                    collected_tokens.append(token)
                     self.wfile.write(f"data: {json.dumps({'token': token})}\n\n".encode("utf-8"))
                     self.wfile.flush()
+
+                if collected_tokens:
+                    _prompt_cache.set(cache_key, "".join(collected_tokens), sources)
 
                 self.wfile.write(b'data: {"done": true}\n\n')
                 self.wfile.flush()
         except urllib.error.HTTPError as exc:
-            msg = "Authentication failed. Check GROQ_API_KEY." if exc.code == 401 else "Groq API request failed."
+            msg = "Authentication failed. Please check the server configuration." if exc.code == 401 else "Unable to generate a response right now. Please try again."
             if stream_started:
                 self.wfile.write(f"data: {json.dumps({'error': msg})}\n\n".encode("utf-8"))
                 self.wfile.flush()
             else:
                 self.send_json(exc.code, {"error": msg})
         except urllib.error.URLError:
-            msg = "Could not reach Groq API. Check your internet connection."
+            msg = "Could not reach the AI service. Please check your internet connection and try again."
             if stream_started:
                 self.wfile.write(f"data: {json.dumps({'error': msg})}\n\n".encode("utf-8"))
                 self.wfile.flush()

@@ -210,9 +210,17 @@ function verifyGroundedResponse(answerText, sources) {
   return { ok: false, label: "Uncited — verify sources" };
 }
 
-function attachCopyButton(wrapper, getText, bubble, grade = null) {
+function attachCopyButton(wrapper, getText, bubble, grade = null, cacheHit = false) {
   const actions = document.createElement("div");
   actions.className = "msg-actions";
+
+  if (cacheHit) {
+    const cacheBadge = document.createElement("span");
+    cacheBadge.className = "cache-badge";
+    cacheBadge.textContent = "Cached";
+    cacheBadge.title = "Served from prompt cache";
+    actions.appendChild(cacheBadge);
+  }
 
   if (grade) {
     const badge = document.createElement("span");
@@ -343,6 +351,7 @@ async function askQuestion(question) {
   activeController = new AbortController();
   let fullReply = "";
   let retrievedSources = [];
+  let cacheHit = false;
 
   try {
     const res = await fetch("/api/chat", {
@@ -386,6 +395,9 @@ async function askQuestion(question) {
           retrievedSources = payload.sources;
           attachSources(wrapper, payload.sources);
         }
+        if (payload.cache_hit) {
+          cacheHit = true;
+        }
         if (payload.token) {
           fullReply += payload.token;
           bubble.classList.add("rich-content");
@@ -401,7 +413,7 @@ async function askQuestion(question) {
     } else {
       const answerOnly = splitThinkingAndAnswer(fullReply).answer || fullReply;
       const grade = verifyGroundedResponse(answerOnly, retrievedSources);
-      attachCopyButton(wrapper, () => answerOnly, bubble, grade);
+      attachCopyButton(wrapper, () => answerOnly, bubble, grade, cacheHit);
     }
   } catch (err) {
     if (err.name === "AbortError") {
@@ -410,7 +422,7 @@ async function askQuestion(question) {
         renderAssistantBubble(bubble, fullReply);
         const answerOnly = splitThinkingAndAnswer(fullReply).answer || fullReply;
         const grade = verifyGroundedResponse(answerOnly, retrievedSources);
-        attachCopyButton(wrapper, () => answerOnly, bubble, grade);
+        attachCopyButton(wrapper, () => answerOnly, bubble, grade, cacheHit);
       } else {
         bubble.classList.remove("rich-content");
         bubble.textContent = "Generation stopped.";

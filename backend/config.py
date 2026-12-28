@@ -17,6 +17,9 @@ TOP_K_CHUNKS = 4
 RATE_LIMIT_WINDOW_SECONDS = 60
 RATE_LIMIT_MAX_REQUESTS = 30
 
+PROMPT_CACHE_TTL_SECONDS = 300
+PROMPT_CACHE_MAX_ENTRIES = 64
+
 SYSTEM_PROMPT = (
     "You are a helpful, responsible RAG (Retrieval Augmented Generation) assistant. "
     "Answer the user's question using ONLY facts explicitly present in the provided <retrieved_context>. "
